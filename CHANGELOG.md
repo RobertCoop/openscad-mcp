@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `publish.yml` creates the GitHub release for each published tag, with the
   matching `CHANGELOG.md` section as notes and the sdist and wheel attached.
+- `coincident` check rule: flags faces of two parts that land on the same
+  coordinate. A coincidence is neither an overlap nor a gap, so `interference`,
+  `clearance` and `contact` all read it as fine — what it catches is a position
+  that is not *independent* of another part's boundary, so changing one
+  silently moves the other. `axes` narrows the comparison (a shared datum is a
+  real coincidence and usually a deliberate one), `tol_mm` widens what counts
+  as the same coordinate, and a gap smaller than the tessellation error bound
+  is `UNRESOLVED` rather than guessed either way. Reachable through a check
+  file; no new tool and no `check` mode, so the tool-surface budget is
+  unchanged.
 
 ### Changed
 - CI skips wall-clock benchmarks (`-m "not performance"`) and its F/E9/B lint

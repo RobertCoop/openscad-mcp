@@ -274,6 +274,105 @@ class RuleEngine:
             rows.append(row)
         return rows
 
+    def rule_coincident(self, rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Flag faces of two parts that land on the SAME coordinate.
+
+        A coincidence is not an overlap and not a gap, so `interference`,
+        `clearance` and `contact` all read it as fine. What it means is that a
+        position is NOT INDEPENDENT of a boundary: change one and the other
+        moves with it, silently.
+
+        Two incidents this exists for, both from a real part:
+
+        * Dovetail sockets sat at ``horn_deg = mouth_deg / 2`` = 34 degrees
+          while the mouth cut spanned exactly +/-34. Both features were
+          correct; the cut sheared a flank off both sockets.
+        * A boss's ramp foot was a 14 mm slab reaching exactly ``body_r``.
+          A rectangle laid against a cylinder overhangs at its CORNERS, which
+          stood 0.63 mm outside the wall: four thin crescents of unsupported
+          flat bottom. The ramp's angle was right; the footprint was the wrong
+          shape.
+
+        The rule REPORTS and does not know whether a given flushness was
+        intended, so a declared pair that is coincident is a FAIL and the
+        ``why`` is where the author says what they expected.
+
+        ``tol_mm`` widens what counts as the same coordinate (default 0.0,
+        exact). When two faces differ by less than the tessellation error
+        bound, coincidence and a hair-thin gap are indistinguishable and the
+        row is UNRESOLVED rather than either.
+
+        ``axes`` restricts which axes are compared (default all three). A
+        shared datum is a real coincidence and usually a deliberate one -- two
+        parts on the bed both have ``z.min = 0`` -- so narrowing to the axis
+        under suspicion is how a real finding stays visible.
+        """
+        tol = float(rule.get("tol_mm", 0.0))
+        why = rule.get("why", "positions must not depend on another part's boundary")
+        bound = self.quality.error_bound_mm()
+        # SCOPE IS THE AUTHOR'S, because a shared datum is a real coincidence
+        # and usually a deliberate one. Two parts resting on the bed both have
+        # z.min = 0, and reporting that as a defect for every grounded
+        # assembly would bury the finding that matters. `axes` restricts the
+        # comparison; the default is all three, so nothing is hidden by
+        # accident.
+        wanted = rule.get("axes") or ["x", "y", "z"]
+        bad_axes = [str(x) for x in wanted if str(x).lower() not in ("x", "y", "z")]
+        if bad_axes:
+            raise ValueError(f"coincident: unknown axes {bad_axes}; expected x, y or z")
+        axes = [i for i in range(3) if "xyz"[i] in [str(x).lower() for x in wanted]]
+        rows: List[Dict[str, Any]] = []
+        for a, b in self._pairs(rule):
+            ma, mb = self.meshes[a], self.meshes[b]
+            lo_a, hi_a = ma.bbox_min, ma.bbox_max
+            lo_b, hi_b = mb.bbox_min, mb.bbox_max
+            hits: List[Dict[str, Any]] = []
+            closest: Optional[float] = None
+            for axis in axes:
+                for name_a, va in (("min", lo_a[axis]), ("max", hi_a[axis])):
+                    for name_b, vb in (("min", lo_b[axis]), ("max", hi_b[axis])):
+                        gap = abs(va - vb)
+                        if closest is None or gap < closest:
+                            closest = gap
+                        if gap <= tol:
+                            hits.append(
+                                {
+                                    "axis": "xyz"[axis],
+                                    "faces": [f"{a}.{name_a}", f"{b}.{name_b}"],
+                                    "value_mm": round(va, 4),
+                                    "gap_mm": round(gap, 6),
+                                }
+                            )
+            row: Dict[str, Any] = {
+                "rule": "coincident",
+                "subject": [a, b],
+                "magnitude": {
+                    "closest_face_gap_mm": None if closest is None else round(closest, 6)
+                },
+                "quality": self.quality.to_dict(),
+                "tier": "python",
+                "why": why,
+            }
+            if hits:
+                row["status"] = "FAIL"
+                row["coincidences"] = hits
+                row["note"] = (
+                    f"{len(hits)} face pair(s) land on the same coordinate; a change to "
+                    f"one part moves the other"
+                )
+            elif bound is not None and closest is not None and closest < bound:
+                row["magnitude"]["distance_mm"] = round(closest, 6)
+                _unresolved(row, bound)
+                row["note"] = (
+                    f"closest face gap {closest:.6f} mm is inside the tessellation error "
+                    f"bound {bound:.4f} mm, so flush and nearly-flush cannot be told "
+                    f"apart here; re-run with quality=high or a larger $fn"
+                )
+            else:
+                row["status"] = "PASS"
+            rows.append(row)
+        return rows
+
     def rule_contact(self, rule: Dict[str, Any]) -> List[Dict[str, Any]]:
         kind = rule.get("kind", "static")
         rows = []

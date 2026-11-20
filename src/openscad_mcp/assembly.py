@@ -318,6 +318,7 @@ KNOWN_RULES = {
     "no_intersect",
     "interference",
     "clearance",
+    "coincident",
     "contact",
     "alignment",
     "predicate",

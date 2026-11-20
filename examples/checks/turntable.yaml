@@ -104,6 +104,17 @@ checks:
     min_gap_mm: 0.1
     why: the platter turns on the washer, not on the plate
 
+  # coincident: faces that land on the SAME coordinate. Neither an overlap nor
+  # a gap, so interference, clearance and contact all read it as fine -- what
+  # it catches is a position that is not INDEPENDENT of another part's
+  # boundary, so changing one silently moves the other. `axes` narrows the
+  # comparison, because a shared datum (both parts on the bed, z = 0) is a
+  # real coincidence and usually a deliberate one.
+  - rule: coincident
+    pairs: [[bracket, platter]]
+    axes: [x]
+    why: the bracket must not be positioned off the platter's own edge
+
   # alignment: coaxial subtractive features are recovered from the CSG dump and
   # compared. UNRESOLVED when no CSG dump is available.
   - rule: alignment
