@@ -419,6 +419,120 @@ class TestPatches:
         assert detached, "the floating box underside should be an overhang patch"
         assert detached[0]["max_unsupported_reach_mm"] is None
 
+    def test_a_tunnel_ceiling_rests_on_two_anchors(self):
+        # The arch docstring says "anchored on both sides"; this is that
+        # sentence as a measurement.
+        patches = analyze(arch(), thickness=False).overhang["patches"]
+        assert patches[0]["support_anchors"] == 2
+
+    def test_a_cantilever_wing_rests_on_one_anchor(self):
+        # Each wing of the T meets the post on one side only and hangs free on
+        # the other three.
+        patches = analyze(t_shape(), thickness=False).overhang["patches"]
+        assert len(patches) == 2
+        assert [p["support_anchors"] for p in patches] == [1, 1]
+
+    def test_the_anchor_count_says_which_figure_is_the_overhang(self):
+        # This is the whole value of the count, and it is a claim about the two
+        # numbers already reported, not a new one. The reach is twice the
+        # distance to support. With two anchors the patch is spanned and the
+        # doubling is the span; with one it hangs off that anchor and the
+        # DISTANCE is the overhang while the reach is that figure doubled.
+        tunnel = analyze(arch(), thickness=False).overhang["patches"][0]
+        assert tunnel["support_anchors"] == 2
+        # the arch's tunnel is 12 mm wide, so the doubled figure is exact
+        assert tunnel["max_unsupported_reach_mm"] == pytest.approx(12.0, abs=0.6)
+
+        wing = analyze(t_shape(), thickness=False).overhang["patches"][0]
+        assert wing["support_anchors"] == 1
+        # the wing is 12 mm deep (x -22 to -10), which is the DISTANCE, while
+        # the reach doubles it to 24 -- the over-estimate the module documents
+        assert wing["max_distance_to_support_mm"] == pytest.approx(12.0, abs=0.6)
+        assert wing["max_unsupported_reach_mm"] == pytest.approx(24.0, abs=1.2)
+
+    def test_a_separation_the_raster_cannot_part_is_unresolved(self):
+        # Two legs parted by a gap that rasterises to a single cell may be one
+        # leg sampled across a sub-pitch gap. The count is not guessed.
+        tris = prism_from_rects(
+            [(0.0, 19.6, 0.0, 8.0), (20.1, 40.0, 0.0, 8.0), (0.0, 40.0, 8.0, 20.0)],
+            0.0,
+            20.0,
+        )
+        facts = analyze(tris, thickness=False, min_patch_area_mm2=0.1)
+        ceiling = [p for p in facts.overhang["patches"] if p["z_min"] == pytest.approx(8.0)]
+        assert ceiling and ceiling[0]["support_anchors"] is None
+        entry = facts.to_dict(detailed=True)["overhang"]["patches"]
+        said = [e["support_anchors"] for e in entry if e.get("z_min") == pytest.approx(8.0)]
+        assert said == ["UNRESOLVED"]
+
+    def test_a_sub_pitch_separation_merges_only_where_there_is_no_span(self):
+        # The one direction the count can be wrong is two anchors read as one,
+        # and it needs a gap below the raster pitch -- where the span the count
+        # would have qualified is itself zero. Measured, not argued.
+        tris = prism_from_rects(
+            [(0.0, 19.8, 0.0, 8.0), (20.2, 40.0, 0.0, 8.0), (0.0, 40.0, 8.0, 20.0)],
+            0.0,
+            20.0,
+        )
+        facts = analyze(tris, thickness=False, min_patch_area_mm2=0.1)
+        ceiling = [p for p in facts.overhang["patches"] if p["z_min"] == pytest.approx(8.0)]
+        assert ceiling[0]["support_anchors"] == 1
+        assert ceiling[0]["max_unsupported_reach_mm"] == pytest.approx(0.0)
+
+    def test_a_patch_resting_on_nothing_counts_no_anchors(self):
+        # The reach is measured to the nearest solid thing in the raster window,
+        # which need not be under the patch at all. Zero anchors says so.
+        tris = (
+            box(0.0, 0.0, 0.0, 10.0, 10.0, 2.0)
+            + box(21.0, 0.0, 0.0, 23.0, 10.0, 10.0)
+            + box(0.0, 0.0, 10.0, 20.0, 10.0, 12.0)
+        )
+        facts = analyze(tris, thickness=False, min_patch_area_mm2=0.5)
+        slab = [p for p in facts.overhang["patches"] if p["z_min"] == pytest.approx(10.0)]
+        assert slab and slab[0]["support_anchors"] == 0
+        # and the reach it reports is to that tower, not to anything it sits on
+        assert slab[0]["max_unsupported_reach_mm"] > 20.0
+
+    def test_support_touching_only_at_a_corner_is_one_anchor(self):
+        # The connectivity is not free: with 4-connectivity an L-shaped or
+        # diagonally-stepped anchor splits into several and the patch reads as
+        # spanned when it is not. 8-connectivity is also the only choice
+        # consistent with the chamfer transform reported beside this count,
+        # which already treats a diagonal neighbour as adjacent at weight
+        # sqrt(2).
+        from openscad_mcp.printability import _support_anchors
+
+        nx, ny = 4, 4
+
+        def mask(rows):
+            cells = bytearray(nx * ny)
+            for j, row in enumerate(rows):
+                for i, char in enumerate(row):
+                    if char == "#":
+                        cells[j * nx + i] = 1
+            return cells
+
+        inside = mask(["####", "####", "####", "####"])
+        corner = mask(["##..", "##..", "..##", "..##"])
+        assert _support_anchors(corner, inside, nx, ny) == 1
+        # one cell further apart and they are no longer touching, but the
+        # separation is now exactly the raster's limit, so the count is not
+        # guessed either way
+        nearly = mask(["##..", "##..", "....", "..##"])
+        assert _support_anchors(nearly, inside, nx, ny) is None
+
+        nx, ny = 6, 6
+        inside = mask(["######"] * 6)
+        apart = mask(["##....", "##....", "......", "......", "....##", "....##"])
+        assert _support_anchors(apart, inside, nx, ny) == 2
+
+    def test_a_floating_patch_reports_no_anchor_count(self):
+        floating = box(-10.0, -10.0, 0.0, 10.0, 10.0, 2.0) + box(40.0, -5.0, 10.0, 50.0, 5.0, 14.0)
+        facts = analyze(floating, thickness=False)
+        entries = facts.to_dict(detailed=True)["overhang"]["patches"]
+        detached = [e for e in entries if e["center"][0] > 30.0]
+        assert detached and "support_anchors" not in detached[0]
+
 
 # ---------------------------------------------------------------------------
 # Support estimate

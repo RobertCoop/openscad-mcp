@@ -14,9 +14,13 @@ uncertainty that a single number would hide:
   method name and the location of the minimum are reported, never a lone
   ``min_wall_thickness_mm``.
 * The unsupported span of an overhang is exact where the geometry really is a
-  bridge and an over-estimate where it is a cantilever, and nothing here can yet
-  tell those apart. So the field is called ``max_unsupported_reach_mm`` and the
-  word *bridge* does not appear in any output.
+  bridge and an over-estimate where it is a cantilever. What tells those apart
+  is how many separate anchors the patch rests on, reported beside the reach as
+  ``support_anchors``: two or more and the patch is spanned between them, one
+  and it hangs off that one, and a count this raster cannot resolve is
+  ``UNRESOLVED``. The count does not change the reach, which stays the safe
+  over-estimate, so the field is still called ``max_unsupported_reach_mm`` and
+  the word *bridge* does not appear in any output.
 * Support volume is a downward-prism estimate that runs about 20% high against
   a slicer. So the method is named in the field that carries it.
 
@@ -602,12 +606,92 @@ def _chamfer_distance(mask: bytearray, nx: int, ny: int, pitch: float) -> list[f
     return [d * pitch for d in dist]
 
 
+def _support_anchors(supported: bytearray, inside: bytearray, nx: int, ny: int) -> int | None:
+    """How many separate pieces of support the patch rests on.
+
+    This is the quantity the reach alone cannot supply. A patch resting on two
+    or more separate anchors is spanned between them and the distance transform
+    measures half of that span; a patch resting on one anchor hangs off it and
+    the same distance is the whole of its overhang. Counting the anchors is
+    what tells those two apart.
+
+    It is a COUNT and never a verdict: what two anchors mean is a property of
+    the process, not of the mesh, so the caller decides. Only support the patch
+    actually covers or touches is counted, so an unrelated part standing inside
+    the same raster window is not mistaken for an anchor.
+
+    Returns:
+        The number of distinct anchors under the patch -- ``0`` when it covers
+        none of the support in the window -- or ``None`` when this raster
+        cannot resolve the count. Two anchors parted by a single cell may be
+        one anchor sampled across a sub-pitch gap, and a count that cannot
+        tell those apart is UNRESOLVED rather than guessed.
+    """
+    label = [0] * (nx * ny)
+    touches: dict[int, bool] = {}
+    next_label = 0
+    for seed in range(nx * ny):
+        if not supported[seed] or label[seed]:
+            continue
+        next_label += 1
+        touched = False
+        stack = [seed]
+        label[seed] = next_label
+        while stack:
+            cell = stack.pop()
+            ci, cj = cell % nx, cell // nx
+            if inside[cell]:
+                touched = True
+            for dj in (-1, 0, 1):
+                nj = cj + dj
+                if nj < 0 or nj >= ny:
+                    continue
+                for di in (-1, 0, 1):
+                    ni = ci + di
+                    if ni < 0 or ni >= nx or (di == 0 and dj == 0):
+                        continue
+                    neighbour = nj * nx + ni
+                    if inside[neighbour]:
+                        touched = True
+                    if supported[neighbour] and not label[neighbour]:
+                        label[neighbour] = next_label
+                        stack.append(neighbour)
+        touches[next_label] = touched
+
+    anchors = {lab for lab, hit in touches.items() if hit}
+    if len(anchors) < 2:
+        return len(anchors)
+
+    # A ONE-CELL GAP IS NOT A MEASURED SEPARATION. Where two anchors are parted
+    # by a single unsupported cell the pitch is the only reason they are two, so
+    # the count is not resolvable at this raster.
+    for cell in range(nx * ny):
+        if supported[cell]:
+            continue
+        ci, cj = cell % nx, cell // nx
+        seen: set[int] = set()
+        for dj in (-1, 0, 1):
+            nj = cj + dj
+            if nj < 0 or nj >= ny:
+                continue
+            for di in (-1, 0, 1):
+                ni = ci + di
+                if ni < 0 or ni >= nx or (di == 0 and dj == 0):
+                    continue
+                lab = label[nj * nx + ni]
+                if lab and lab in anchors:
+                    seen.add(lab)
+        if len(seen) > 1:
+            return None
+    return len(anchors)
+
+
 def _patch_reach(
     tris: Sequence[Tri],
     patch: dict[str, Any],
     probe_drop: float,
     section_cache: dict[int, list[tuple[Vec2, Vec2]]],
-) -> tuple[float | None, float | None]:
+) -> tuple[float | None, float | None, int | None]:
     """Largest distance from the patch to the material that could support it.
 
     The patch is rasterised in XY. Cells sitting over material one probe depth
@@ -615,11 +699,13 @@ def _patch_reach(
     reached by any patch cell is how far the extruder gets from anything solid.
 
     Returns:
-        ``(max_unsupported_reach_mm, max_distance_to_support_mm)``, or
-        ``(None, None)`` when nothing below the patch is solid. The reach is
-        twice the distance, which is the full span for a patch anchored on
-        opposite sides and an over-estimate for a cantilever -- the reason the
-        word *bridge* is not used for it.
+        ``(max_unsupported_reach_mm, max_distance_to_support_mm,
+        support_anchors)``, or ``(None, None, None)`` when nothing below the
+        patch is solid. The reach is twice the distance, which is the full span
+        for a patch anchored on opposite sides and an over-estimate for a
+        cantilever -- the reason the word *bridge* is not used for it. The
+        anchor count is what distinguishes those two cases; it is reported
+        beside the reach and does not alter it.
     """
     tris2d = [
         (
@@ -668,7 +754,7 @@ def _patch_reach(
                     supported[row + i] = 1
                     any_support = True
     if not any_support:
-        return None, None
+        return None, None, None
 
     inside = _rasterise(tris2d, x0, y0, nx, ny, pitch)
     distance = _chamfer_distance(supported, nx, ny, pitch)
@@ -676,7 +762,7 @@ def _patch_reach(
     for i in range(nx * ny):
         if inside[i] and not supported[i] and distance[i] > worst:
             worst = distance[i]
-    return 2.0 * worst, worst
+    return 2.0 * worst, worst, _support_anchors(supported, inside, nx, ny)
 
 
 # ---------------------------------------------------------------------------
@@ -1245,6 +1331,8 @@ class PrintabilityFacts:
             if patch.get("max_unsupported_reach_mm") is not None:
                 entry["max_unsupported_reach_mm"] = r(patch["max_unsupported_reach_mm"])
                 entry["max_distance_to_support_mm"] = r(patch["max_distance_to_support_mm"])
+                anchors = patch.get("support_anchors")
+                entry["support_anchors"] = anchors if anchors is not None else "UNRESOLVED"
             patch_dicts.append(entry)
 
         overhang = {
@@ -1389,10 +1477,12 @@ def analyze(
         if rank >= _MAX_REACH_PATCHES:
             patch["max_unsupported_reach_mm"] = None
             patch["max_distance_to_support_mm"] = None
+            patch["support_anchors"] = None
             continue
-        reach, distance = _patch_reach(triangles, patch, probe, section_cache)
+        reach, distance, anchors = _patch_reach(triangles, patch, probe, section_cache)
         patch["max_unsupported_reach_mm"] = reach
         patch["max_distance_to_support_mm"] = distance
+        patch["support_anchors"] = anchors
 
     support_volume, footprint = _support_estimate(triangles, facets, indices, nozzle_mm)
 
@@ -1401,6 +1491,10 @@ def analyze(
         "size; the bracket is evaluated at plus and minus half the mesh's own facet step",
         "max_unsupported_reach_mm is exact for a patch anchored on opposite "
         "sides and an over-estimate for a cantilever; it is not a bridge length",
+        "support_anchors counts the separate anchors under a patch and so says "
+        "which figure is its overhang: with two or more, max_unsupported_reach_mm "
+        "is the span between them; with one, max_distance_to_support_mm is the "
+        "overhang and the reach is that doubled",
     ]
     if len(patches) > _MAX_REACH_PATCHES:
         notes.append(

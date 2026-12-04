@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `support_anchors` on each overhang patch: how many separate pieces of support
+  the patch rests on, which is what tells a spanned patch from a cantilever.
+  With two or more, `max_unsupported_reach_mm` is the span between them; with
+  one, `max_distance_to_support_mm` is the overhang and the reach is that
+  figure doubled. A separation at the raster's own resolution reports
+  `UNRESOLVED` rather than a count, and zero anchors says the reach was
+  measured to support the patch does not rest on. No existing number changes.
 - `publish.yml` creates the GitHub release for each published tag, with the
   matching `CHANGELOG.md` section as notes and the sdist and wheel attached.
 
