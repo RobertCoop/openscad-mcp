@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching `CHANGELOG.md` section as notes and the sdist and wheel attached.
 
 ### Changed
+- The Dockerfile's default (checkout) target installs the dependency versions
+  pinned in `uv.lock`, hash-checked, instead of resolving them fresh; it had
+  been pulling fastmcp 4.x and mcp 2.x rather than the locked 2.14.5 and
+  1.26.0 (#14).
 - CI skips wall-clock benchmarks (`-m "not performance"`) and its F/E9/B lint
   gate is clean; the performance bounds scale by `PERF_SLACK` locally.
 

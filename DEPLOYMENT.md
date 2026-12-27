@@ -210,8 +210,9 @@ host; the server itself does no authentication.
 ## Docker
 
 [Dockerfile](Dockerfile) builds a Debian image with OpenSCAD 2021.01, Xvfb and
-BOSL2. The default target installs the checkout; `release` installs a
-published version from PyPI.
+BOSL2. The default target installs the checkout with the dependency versions
+pinned in `uv.lock`; `release` installs a published version from PyPI, which
+resolves its dependencies fresh.
 
 ```bash
 docker build -t openscad-mcp .
