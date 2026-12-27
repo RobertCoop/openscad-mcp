@@ -1,7 +1,7 @@
 # OpenSCAD MCP Server.
 #
-#   docker build -t openscad-mcp .                       # install this checkout
-#   docker build --target release -t openscad-mcp:rel .  # install from PyPI
+#   docker build -t openscad-mcp .                       # install this checkout (uv.lock)
+#   docker build --target release -t openscad-mcp:rel .  # install from PyPI (fresh resolve)
 #
 #   docker run --rm -i -v "$PWD:/work" openscad-mcp                   # stdio server
 #   docker run --rm -v "$PWD:/work" openscad-mcp check checks.yaml    # CI check run
@@ -86,12 +86,19 @@ USER mcp
 
 
 # --- install this checkout (default target) ---------------------------------
+# Dependencies come from uv.lock, hash-checked, like any other checkout; the
+# package itself is then installed without resolving again. uv is mounted for
+# the export only and does not end up in the image.
 FROM base AS local
 WORKDIR /src
-COPY pyproject.toml README.md AGENTS.md LICENSE mcp-config.json ./
+COPY pyproject.toml uv.lock README.md AGENTS.md LICENSE mcp-config.json ./
 COPY src ./src
 COPY skills ./skills
 COPY .claude-plugin ./.claude-plugin
-RUN pip install --no-cache-dir . && rm -rf /src
+RUN --mount=from=ghcr.io/astral-sh/uv:0.9.30,source=/uv,target=/usr/local/bin/uv \
+    uv export --frozen --no-dev --no-emit-project -o /tmp/requirements.txt \
+    && pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && pip install --no-cache-dir --no-deps . \
+    && rm -rf /src /tmp/requirements.txt
 WORKDIR /work
 USER mcp
