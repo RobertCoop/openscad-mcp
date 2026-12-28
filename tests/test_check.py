@@ -291,6 +291,126 @@ class TestToolUnwrapping:
         assert not re.search(r"\b(check|measure|render|validate)\.fn\(", src)
 
 
+class TestCoincidentRule:
+    """The coincident rule over box meshes: no OpenSCAD needed.
+
+    A coincidence is neither an overlap nor a gap, so interference, clearance
+    and contact all read it as fine. These cover the three answers: a flush
+    pair FAILS, an independent pair PASSES, and a pair whose faces differ by
+    less than the tessellation error bound is UNRESOLVED rather than guessed.
+    """
+
+    @staticmethod
+    def _engine(parts, meshes, fn=32, radius=None):
+        from openscad_mcp.assembly import Assembly
+        from openscad_mcp.checks import RuleEngine
+
+        return RuleEngine(Assembly(parts=parts), meshes, Quality(fn=fn, curved_radius_mm=radius))
+
+    @staticmethod
+    def _box(lo, hi, name):
+        from tests.test_geom import box
+
+        return box(lo, hi, name)
+
+    def _parts(self):
+        from openscad_mcp.assembly import Part
+
+        return [Part(name="a", code="a();"), Part(name="b", code="b();")]
+
+    def test_a_flush_face_pair_fails_and_names_the_axis_and_value(self):
+        # b's low x face sits exactly on a's high x face: x = 10 for both.
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((10, 0, 0), (20, 10, 10), "b"),
+        }
+        eng = self._engine(self._parts(), meshes)
+        rows = eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]]})
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["status"] == "FAIL"
+        assert row["subject"] == ["a", "b"]
+        hits = row["coincidences"]
+        assert any(h["axis"] == "x" and h["value_mm"] == 10.0 for h in hits), hits
+        assert row["magnitude"]["closest_face_gap_mm"] == 0.0
+        assert "moves the other" in row["note"]
+
+    def test_an_independent_pair_passes(self):
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((13, 1, 2), (23, 12, 13), "b"),
+        }
+        eng = self._engine(self._parts(), meshes)
+        rows = eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]]})
+        assert rows[0]["status"] == "PASS"
+        assert "coincidences" not in rows[0]
+        assert rows[0]["magnitude"]["closest_face_gap_mm"] > 0.0
+
+    def test_a_gap_inside_the_tessellation_bound_is_unresolved_not_passed(self):
+        """Flush and nearly-flush are indistinguishable below the error bound.
+
+        With a curved feature present the bound is nonzero, so a 0.0005 mm gap
+        is not a measurement this rule may call independent.
+        """
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((10.0005, 0, 0), (20, 10, 10), "b"),
+        }
+        eng = self._engine(self._parts(), meshes, fn=16, radius=20.0)
+        assert eng.quality.error_bound_mm() > 0.0005, "the fixture needs a bound above the gap"
+        rows = eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]], "axes": ["x"]})
+        row = rows[0]
+        assert row["status"] == "UNRESOLVED"
+        assert "cannot be told" in row["note"] or "inside the tessellation" in row["note"]
+
+    def test_tol_mm_widens_what_counts_as_the_same_coordinate(self):
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((10.2, 0, 0), (20, 10, 10), "b"),
+        }
+        eng = self._engine(self._parts(), meshes)
+        strict = eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]], "axes": ["x"]})
+        assert strict[0]["status"] == "PASS"
+        loose = eng.rule_coincident(
+            {"rule": "coincident", "pairs": [["a", "b"]], "axes": ["x"], "tol_mm": 0.5}
+        )
+        assert loose[0]["status"] == "FAIL"
+
+    def test_a_shared_datum_shows_up_and_axes_is_how_it_is_scoped_out(self):
+        """Two parts on the bed both have z.min = 0. That IS a coincidence.
+
+        Reporting it by default is correct -- it is a real dependency on a
+        shared datum -- and narrowing to the axis under suspicion is how the
+        finding that matters stays visible rather than buried.
+        """
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((13, 1, 0), (23, 12, 13), "b"),
+        }
+        eng = self._engine(self._parts(), meshes)
+        all_axes = eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]]})
+        assert all_axes[0]["status"] == "FAIL"
+        assert all(h["axis"] == "z" for h in all_axes[0]["coincidences"])
+        scoped = eng.rule_coincident(
+            {"rule": "coincident", "pairs": [["a", "b"]], "axes": ["x", "y"]}
+        )
+        assert scoped[0]["status"] == "PASS"
+
+    def test_an_unknown_axis_is_refused_rather_than_ignored(self):
+        meshes = {
+            "a": self._box((0, 0, 0), (10, 10, 10), "a"),
+            "b": self._box((10, 0, 0), (20, 10, 10), "b"),
+        }
+        eng = self._engine(self._parts(), meshes)
+        with pytest.raises(ValueError, match="unknown axes"):
+            eng.rule_coincident({"rule": "coincident", "pairs": [["a", "b"]], "axes": ["w"]})
+
+    def test_coincident_is_a_known_rule_so_the_validator_accepts_it(self):
+        from openscad_mcp.assembly import KNOWN_RULES
+
+        assert "coincident" in KNOWN_RULES
+
+
 class TestMassRule:
     """The mass rule over box meshes: no OpenSCAD needed."""
 
