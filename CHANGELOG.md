@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `publish.yml` creates the GitHub release for each published tag, with the
   matching `CHANGELOG.md` section as notes and the sdist and wheel attached.
 
+### Fixed
+- `mesh_health.manifold` being `null` is now attributed to the right cause. The
+  `Simple:` banner comes only from the CGAL backend, and OpenSCAD defaults to
+  Manifold from 2024.09, so on a current binary the check does not run for any
+  model. The previous note blamed "single primitive or preview path" — correct
+  on 2021.01, where CGAL was the only backend, and wrong on anything newer:
+  measured on 2026.10.14, a single primitive, a union of two cubes, a
+  `difference()` of a cube and a sphere, and two separate bodies all report no
+  `Simple:` line. The note now names the backend, says the check did not run,
+  and appears whether or not any statistics were parsed (it previously required
+  `Facets`, so a run with no banner at all carried no explanation).
+
 ### Changed
 - CI skips wall-clock benchmarks (`-m "not performance"`) and its F/E9/B lint
   gate is clean; the performance bounds scale by `PERF_SLACK` locally.

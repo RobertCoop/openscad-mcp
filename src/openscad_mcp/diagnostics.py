@@ -213,10 +213,28 @@ class Diagnostics:
         ):
             if key in stats:
                 health[out_key] = stats[key]
-        if manifold is None and "Facets" in stats:
+        if manifold is None:
+            # The `Simple:` line is only emitted by the CGAL backend. OpenSCAD
+            # defaults to Manifold from 2024.09 (see `has_manifold_backend` in
+            # server.py), so on a current binary the banner is absent for EVERY
+            # model and this field is unknown for a reason that has nothing to
+            # do with the model.
+            #
+            # MEASURED on OpenSCAD 2026.10.14, default backend: a single
+            # primitive, a union of two cubes, a difference of a cube and a
+            # sphere, and two separate bodies ALL report no `Simple:`. The
+            # previous wording attributed that to "single primitive or preview
+            # path", which is true on 2021.01 -- where CGAL was the only
+            # backend -- and wrong on anything newer, for every model. An
+            # explanation that names the wrong cause is worse than none,
+            # because a caller believes it.
             health["note"] = (
-                "CGAL manifold check not performed (single primitive or preview path); "
-                "manifoldness unknown"
+                "manifoldness unknown: no CGAL 'Simple:' line in this run. That "
+                "banner comes only from the CGAL backend, and OpenSCAD defaults "
+                "to Manifold from 2024.09, so on a current binary the check does "
+                "not run for any model. On an older binary it can also be absent "
+                "for a single primitive or a preview path. Either way the check "
+                "did not run -- treat null as 'not checked', never as a failure."
             )
         return health
 

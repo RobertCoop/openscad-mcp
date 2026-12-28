@@ -663,6 +663,69 @@ class TestMeshHealthAndFormats:
         assert result["warnings"]
         assert result["hints"][0]["code"] == "non_manifold"
 
+    async def test_absent_cgal_banner_is_not_blamed_on_a_single_primitive(self, env):
+        """An absent ``Simple:`` line must not be attributed to the MODEL.
+
+        The banner comes only from the CGAL backend, and OpenSCAD defaults to
+        Manifold from 2024.09, so on a current binary it is absent for every
+        model. MEASURED on 2026.10.14: a single primitive, a union of two
+        cubes, a difference of a cube and a sphere, and two separate bodies all
+        report no ``Simple:``. Blaming "single primitive or preview path" is
+        correct on 2021.01 and wrong on anything newer -- and a wrong cause is
+        worse than no cause, because a caller believes it.
+
+        This mock is a real CSG difference, which is neither a single primitive
+        nor a preview path.
+        """
+
+        def run(cmd, **kw):
+            _write_outputs(cmd)
+            return _result(0, "   Facets: 12\n")
+
+        with patch("subprocess.run", side_effect=run):
+            result = await export_model_fn(
+                scad_content="difference(){ cube(20, center=true); sphere(r=8); }"
+            )
+        assert result["success"] is True
+        health = result["mesh_health"]
+        assert health["manifold"] is None
+        note = health.get("note", "")
+        assert "backend" in note, "the note must name the real cause"
+        assert not note.startswith("CGAL manifold check not performed (single primitive")
+
+    async def test_unknown_manifold_is_attributed_even_with_no_statistics(self, env):
+        """And when OpenSCAD printed nothing at all, the field still says why.
+
+        The previous wording only appeared when ``Facets`` was in the banner, so
+        a run with no statistics left ``manifold: null`` with no explanation at
+        all -- indistinguishable from a parse that failed.
+        """
+
+        def run(cmd, **kw):
+            _write_outputs(cmd)
+            return _result(0, "")
+
+        with patch("subprocess.run", side_effect=run):
+            result = await export_model_fn(scad_content="cube(5);")
+        assert result["mesh_health"]["manifold"] is None
+        assert "not checked" in result["mesh_health"].get("note", "")
+
+    async def test_present_cgal_banner_carries_no_unknown_note(self, env):
+        """The attribution appears ONLY when the banner is missing.
+
+        A note on a render that did report ``Simple: yes`` would be noise, and
+        would make the field's three states indistinguishable again.
+        """
+
+        def run(cmd, **kw):
+            _write_outputs(cmd)
+            return _result(0, "   Simple: yes\n   Volumes: 2\n")
+
+        with patch("subprocess.run", side_effect=run):
+            result = await export_model_fn(scad_content="cube(5);")
+        assert result["mesh_health"]["manifold"] is True
+        assert "note" not in result["mesh_health"]
+
     async def test_export_error_at_exit_zero_flips_success(self, env):
         def run(cmd, **kw):
             _write_outputs(cmd)
